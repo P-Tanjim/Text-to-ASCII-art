@@ -1,0 +1,283 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Generate "TA" App Icon (icon.png)
+        run: |
+          python3 -m pip install --quiet pillow
+          python3 - << 'EOF'
+          from PIL import Image, ImageDraw, ImageFont
+
+          size = 512
+          img = Image.new("RGBA", (size, size), (15, 23, 42, 255))
+          draw = ImageDraw.Draw(img)
+
+          draw.rounded_rectangle(
+              [(20, 20), (size - 20, size - 20)],
+              radius=96,
+              outline=(56, 189, 248, 255),
+              width=14,
+          )
+
+          font_path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+          font = ImageFont.truetype(font_path, 220)
+          text = "TA"
+          bbox = draw.textbbox((0, 0), text, font=font)
+          tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+          x = (size - tw) // 2 - bbox[0]
+          y = (size - th) // 2 - bbox[1]
+          draw.text((x, y), text, fill=(248, 250, 252, 255), font=font)
+
+          img.save("icon.png")
+          EOF
+
+      - name: Extract ASCII functions into temporary ascii_engine.py
+        run: |
+          python3 - << 'EOF'
+          import ast
+
+          with open("Text-to-ASCII-art.py", "r", encoding="utf-8") as f:
+              source = f.read()
+
+          tree = ast.parse(source)
+          parts = [
+              ast.get_source_segment(source, node)
+              for node in tree.body
+              if isinstance(node, ast.FunctionDef) and node.name.startswith("print_")
+          ]
+
+          with open("ascii_engine.py", "w", encoding="utf-8") as f:
+              f.write("\n\n".join(parts) + "\n")
+          EOF
+
+      - name: Generate temporary Kivy wrapper (main.py)
+        run: |
+          cat << 'EOF' > main.py
+          import io
+          import sys
+
+          import ascii_engine
+          from kivy.app import App
+          from kivy.core.clipboard import Clipboard
+          from kivy.resources import resource_find
+          from kivy.uix.boxlayout import BoxLayout
+          from kivy.uix.button import Button
+          from kivy.uix.label import Label
+          from kivy.uix.scrollview import ScrollView
+          from kivy.uix.textinput import TextInput
+          from kivy.uix.togglebutton import ToggleButton
+
+          PRINT_FUNCS = {
+              ch: getattr(ascii_engine, f"print_{ch.upper()}")
+              for ch in "abcdefghijklmnopqrstuvwxyz"
+              if hasattr(ascii_engine, f"print_{ch.upper()}")
+          }
+
+
+          def capture_lines(func):
+              old_stdout = sys.stdout
+              sys.stdout = buf = io.StringIO()
+              try:
+                  func()
+              finally:
+                  sys.stdout = old_stdout
+              return buf.getvalue().splitlines()
+
+
+          def render_ascii(text, mode="horizontal"):
+              name = text.lower()
+              blocks = []
+              for ch in name:
+                  if ch in PRINT_FUNCS:
+                      lines = capture_lines(PRINT_FUNCS[ch])
+                      visible = [line.rstrip() for line in lines if line.strip()]
+                      width = max((len(line) for line in visible), default=0)
+                      blocks.append((lines, width))
+
+              if not blocks:
+                  return "Enter letters (A-Z) to generate ASCII art."
+
+              sections = []
+              if mode in ("horizontal", "both"):
+                  max_h = max(len(b[0]) for b in blocks)
+                  padded = [b[0] + [" " * b[1]] * (max_h - len(b[0])) for b in blocks]
+                  horiz_lines = [
+                      "  ".join(block[i] for block in padded)
+                      for i in range(max_h)
+                  ]
+                  sections.append("\n".join(horiz_lines))
+
+              if mode in ("vertical", "both"):
+                  sections.append("\n\n".join("\n".join(lines) for lines, _ in blocks))
+
+              return "\n\n\n".join(sections)
+
+
+          class AsciiArtApp(App):
+              def build(self):
+                  self.title = "Text to ASCII Art"
+                  root = BoxLayout(orientation="vertical", padding=16, spacing=12)
+
+                  self.input_box = TextInput(
+                      hint_text="Enter a name or word (A-Z)...",
+                      multiline=False,
+                      size_hint_y=None,
+                      height=96,
+                      font_size="18sp",
+                  )
+                  root.add_widget(self.input_box)
+
+                  mode_row = BoxLayout(size_hint_y=None, height=84, spacing=8)
+                  self.btn_horiz = ToggleButton(text="Horizontal", group="mode", state="down")
+                  self.btn_vert = ToggleButton(text="Vertical", group="mode")
+                  self.btn_both = ToggleButton(text="Both", group="mode")
+                  mode_row.add_widget(self.btn_horiz)
+                  mode_row.add_widget(self.btn_vert)
+                  mode_row.add_widget(self.btn_both)
+                  root.add_widget(mode_row)
+
+                  action_row = BoxLayout(size_hint_y=None, height=90, spacing=8)
+                  gen_btn = Button(text="Generate", background_color=(0.15, 0.55, 0.85, 1))
+                  gen_btn.bind(on_press=self.on_generate)
+                  copy_btn = Button(text="Copy Output", background_color=(0.2, 0.65, 0.45, 1))
+                  copy_btn.bind(on_press=self.on_copy)
+                  action_row.add_widget(gen_btn)
+                  action_row.add_widget(copy_btn)
+                  root.add_widget(action_row)
+
+                  scroll = ScrollView(do_scroll_x=True, do_scroll_y=True)
+                  mono_font = resource_find("data/fonts/RobotoMono-Regular.ttf")
+                  label_kwargs = {
+                      "text": "Your ASCII art will appear here.",
+                      "font_size": "11sp",
+                      "size_hint": (None, None),
+                      "halign": "left",
+                      "valign": "top",
+                  }
+                  if mono_font:
+                      label_kwargs["font_name"] = mono_font
+
+                  self.output_label = Label(**label_kwargs)
+                  self.output_label.bind(texture_size=self.output_label.setter("size"))
+                  scroll.add_widget(self.output_label)
+                  root.add_widget(scroll)
+                  return root
+
+              def get_mode(self):
+                  if self.btn_horiz.state == "down":
+                      return "horizontal"
+                  if self.btn_vert.state == "down":
+                      return "vertical"
+                  return "both"
+
+              def on_generate(self, _instance):
+                  self.output_label.text = render_ascii(self.input_box.text, self.get_mode())
+
+              def on_copy(self, _instance):
+                  if self.output_label.text:
+                      Clipboard.copy(self.output_label.text)
+
+
+          if __name__ == "__main__":
+              AsciiArtApp().run()
+          EOF
+
+      - name: Generate temporary buildozer.spec
+        run: |
+          cat << 'EOF' > buildozer.spec
+          [app]
+          title = Text to ASCII Art
+          package.name = texttoascii
+          package.domain = org.tanjim
+          source.dir = .
+          source.include_exts = py,png,jpg,kv,atlas
+          version = 1.0
+          requirements = python3,kivy
+          icon.filename = %(source.dir)s/icon.png
+          orientation = portrait
+          fullscreen = 0
+          p4a.branch = develop
+          android.api = 36
+          android.minapi = 21
+          android.ndk = 29
+          android.archs = arm64-v8a,armeabi-v7a
+          android.skip_update = True
+          android.accept_sdk_license = True
+
+          [buildozer]
+          log_level = 2
+          warn_on_root = 1
+          EOF
+
+      - name: Cache Buildozer directory
+        uses: actions/cache@v4
+        with:
+          path: |
+            .buildozer
+            ~/.buildozer
+          key: buildozer-docker-v4-${{ runner.os }}-${{ hashFiles('buildozer.spec') }}
+
+      - name: Pre-install stable Android build-tools (35.0.0)
+        run: |
+          SDK_DIR="$HOME/.buildozer/android/platform/android-sdk"
+          mkdir -p "$SDK_DIR"
+          rm -rf "$SDK_DIR/tools"
+          cp -r /usr/local/lib/android/sdk/cmdline-tools/latest "$SDK_DIR/tools"
+          (yes || true) | "$SDK_DIR/tools/bin/sdkmanager" \
+            --sdk_root="$SDK_DIR" \
+            "platform-tools" "build-tools;35.0.0" "platforms;android-36"
+          chmod -R a+rwX "$HOME/.buildozer"
+
+      - name: Build Debug APK using Official Kivy Buildozer Image
+        run: |
+          set -o pipefail
+          mkdir -p "$HOME/.buildozer"
+          docker run --rm \
+            -v "$HOME/.buildozer:/home/user/.buildozer" \
+            -v "$PWD:/home/user/hostcwd" \
+            ghcr.io/kivy/buildozer:latest \
+            -v android debug 2>&1 | tee build.log
+          sudo chown -R "$(id -u):$(id -g)" bin .buildozer "$HOME/.buildozer" || true
+
+      - name: Show tail of build log on failure
+        if: failure()
+        run: |
+          if [ -f build.log ]; then
+            echo '### Last 60 lines of build.log' >> "$GITHUB_STEP_SUMMARY"
+            echo '```text' >> "$GITHUB_STEP_SUMMARY"
+            tail -n 60 build.log >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Replace APK in "Android apk download" folder
+        run: |
+          mkdir -p "Android apk download"
+          rm -f "Android apk download"/*.apk
+          APK_FILE=$(ls -t bin/*.apk | head -n 1)
+          cp -f "$APK_FILE" "Android apk download/Text-to-ASCII-Art.apk"
+          rm -f main.py ascii_engine.py buildozer.spec icon.png build.log
+
+      - name: Commit and push APK to repository
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A "Android apk download/"
+          if ! git diff --cached --quiet; then
+            git commit -m "Update Android APK [skip ci]"
+            git pull --rebase origin "${{ github.ref_name }}"
+            git push
+          else
+            echo "APK is already up to date."
+          fi

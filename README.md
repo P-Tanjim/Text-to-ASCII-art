@@ -1,4 +1,4 @@
-## ASCII Art Generator
+# ASCII Art Generator
 This repository contains a Python script that generates large, stylized representations of alphabet letters (A–Z) using ASCII art. Each letter is printed with creative spacing and structure to visually represent the character on the console.
 
 ## How It Works
@@ -12,6 +12,20 @@ python Text-to-ASCII-art.py
 ```
 
 Or replace Text-to-ASCII-art.py with your actual file name if it's different.
+
+## Android APK
+
+You can run this project directly on an Android device without modifying the core Python script.
+
+**Direct Download**
+- **[Download Text-to-ASCII-Art.apk](https://github.com/P-Tanjim/Text-to-ASCII-art/raw/main/Android%20apk%20download/Text-to-ASCII-Art.apk)**
+
+Install the downloaded APK on your Android device (enable **Install from unknown sources** if prompted).
+
+**Build Manually via GitHub Actions**
+1. Go to the **Actions** tab in this repository.
+2. Select **Build Android APK** from the left sidebar.
+3. Click **Run workflow** to build a fresh APK and automatically replace the file in `Android apk download/`.
 
 ## Project Structure
 The script includes:
